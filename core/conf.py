@@ -684,8 +684,10 @@ def _make_single_queue_config(queue: Queue) -> list[str]:
     )
 
     for member in QueueMember.objects.filter(queue=queue):
+        # A comma in the free-text name would shift the positional member fields.
+        member_name = (member.member_name or "").replace(",", " ")
         output.append(
-            f"member => {member.interface},{member.penalty},{member.member_name},"
+            f"member => {member.interface},{member.penalty},{member_name},"
             f"{member.__state_interface__()},{member.__ringinuse__()},{member.wrapuptime}"
         )
 

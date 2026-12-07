@@ -504,7 +504,7 @@ class QueueAdmin(AuditAdminMixin, DialplanGuardedDeleteAdminMixin, admin.ModelAd
                 queue=queue,
                 interface=interface,
                 defaults={
-                    "member_name": sip_user.username,
+                    "member_name": sip_user.name,
                     "state_interface": interface,
                     "penalty": DEFAULT_QUEUE_MEMBER_PENALTY,
                 },

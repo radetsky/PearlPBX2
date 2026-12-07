@@ -25,6 +25,7 @@ logger = logging.getLogger("test")
 class FakeRedis:
     def __init__(self):
         self.store = {}
+        self.published = []
 
     async def get(self, key):
         return self.store.get(key)
@@ -38,6 +39,9 @@ class FakeRedis:
     async def delete(self, *keys):
         for key in keys:
             self.store.pop(key, None)
+
+    async def publish(self, channel, message):
+        self.published.append(json.loads(message))
 
 
 def make_config(sip_users=None, **overrides):
@@ -1390,3 +1394,189 @@ class TestExtenChange:
         variables = calls[-1][2]
         assert variables["direction"] == "outbound"
         assert variables["previous_exten"] == "0501234567"
+
+
+def member_status_event(name, interface="PJSIP/2265", queue="Support", status="1", paused="0"):
+    """Live QueueMemberStatus/Added/Removed event."""
+    return {
+        "Queue": queue,
+        "MemberName": name,
+        "Interface": interface,
+        "StateInterface": interface,
+        "Status": status,
+        "Paused": paused,
+    }
+
+
+def queue_status_member(name, interface="PJSIP/2265", queue="Support", status="1", paused="0"):
+    """QueueMember event from a QueueStatus response."""
+    return {
+        "Queue": queue,
+        "Name": name,
+        "Location": interface,
+        "StateInterface": interface,
+        "Status": status,
+        "Paused": paused,
+    }
+
+
+class TestQueueMemberLifecycle:
+    def make_listener(self):
+        from dashboard_listener import DashboardAMIListener
+
+        listener = DashboardAMIListener.__new__(DashboardAMIListener)
+        listener.logger = logger
+        listener.redis_client = FakeRedis()
+        listener.queue_state = {}
+        listener._init_member_sync()
+        listener.sent_actions = []
+        listener.ami = SimpleNamespace(send_action=listener.sent_actions.append)
+        return listener
+
+    def members(self, listener, queue="Support"):
+        return listener.queue_state[queue]["members"]
+
+    def snapshot_members(self, listener, queue="Support"):
+        return json.loads(listener.redis_client.store[f"asterisk:queue:{queue}"])["members"]
+
+    def published(self, listener, event_type):
+        return [m["data"] for m in listener.redis_client.published if m["type"] == event_type]
+
+    def test_rename_during_call_keeps_single_record(self):
+        listener = self.make_listener()
+
+        async def scenario():
+            await listener.handle_queue_member_status(member_status_event("sup_edvina", status="2"))
+            await listener.handle_queue_member_status(member_status_event("sup_varavska", status="1"))
+
+        run(scenario())
+        members = self.members(listener)
+        assert list(members) == ["PJSIP/2265"]
+        assert members["PJSIP/2265"]["name"] == "sup_varavska"
+        assert members["PJSIP/2265"]["status"] == "1"
+        assert members["PJSIP/2265"]["interface"] == "PJSIP/2265"
+        assert list(self.snapshot_members(listener)) == ["PJSIP/2265"]
+        assert self.published(listener, "queue_member_status")[-1]["interface"] == "PJSIP/2265"
+
+    def test_same_interface_in_other_queue_is_separate(self):
+        listener = self.make_listener()
+
+        async def scenario():
+            await listener.handle_queue_member_status(member_status_event("a", queue="Support", status="2"))
+            await listener.handle_queue_member_status(member_status_event("a", queue="Sales", status="1"))
+
+        run(scenario())
+        assert self.members(listener, "Support")["PJSIP/2265"]["status"] == "2"
+        assert self.members(listener, "Sales")["PJSIP/2265"]["status"] == "1"
+
+    def test_event_without_interface_is_skipped(self):
+        listener = self.make_listener()
+        event = member_status_event("ghost")
+        event.pop("Interface")
+        event.pop("StateInterface")
+        run(listener.handle_queue_member_status(event))
+        assert listener.queue_state.get("Support", {}).get("members", {}) == {}
+
+    def test_removed_event_deletes_member(self):
+        listener = self.make_listener()
+
+        async def scenario():
+            await listener.handle_queue_member_status(member_status_event("sup_edvina"))
+            await listener.handle_queue_member_status(
+                member_status_event("other", interface="PJSIP/2266")
+            )
+            await listener.handle_queue_member_removed(member_status_event("sup_edvina"))
+
+        run(scenario())
+        assert list(self.members(listener)) == ["PJSIP/2266"]
+        assert list(self.snapshot_members(listener)) == ["PJSIP/2266"]
+        assert self.published(listener, "queue_member_removed") == [
+            {"queue": "Support", "interface": "PJSIP/2265", "name": "sup_edvina"}
+        ]
+
+    def test_sync_drops_ghost_only_on_complete(self):
+        listener = self.make_listener()
+
+        async def scenario():
+            await listener.handle_queue_member_status(member_status_event("sup_edvina", status="2"))
+            await listener.handle_queue_member_status(
+                member_status_event("stale", queue="Old", interface="PJSIP/9")
+            )
+            listener.initialize_queue_state()
+            await listener.handle_queue_member(
+                queue_status_member("sup_varavska", interface="PJSIP/2266")
+            )
+            before = dict(self.members(listener))
+            await listener.handle_queue_status_complete({})
+            return before
+
+        before = run(scenario())
+        assert list(before) == ["PJSIP/2265"]
+        assert list(self.members(listener)) == ["PJSIP/2266"]
+        assert list(self.snapshot_members(listener)) == ["PJSIP/2266"]
+        assert self.members(listener, "Old") == {}
+        syncs = {d["queue"]: d["members"] for d in self.published(listener, "queue_members_sync")}
+        assert list(syncs["Support"]) == ["PJSIP/2266"]
+        assert syncs["Old"] == {}
+        assert listener._queue_sync is None
+
+    def test_live_event_during_sync_survives_replacement(self):
+        listener = self.make_listener()
+
+        async def scenario():
+            listener.initialize_queue_state()
+            await listener.handle_queue_member(queue_status_member("a", status="1"))
+            await listener.handle_queue_member_status(member_status_event("a", status="2"))
+            assert listener.queue_state.get("Support", {}).get("members", {}) == {}
+            await listener.handle_queue_status_complete({})
+
+        run(scenario())
+        assert self.members(listener)["PJSIP/2265"]["status"] == "2"
+
+    def test_removed_during_sync_is_applied_after_complete(self):
+        listener = self.make_listener()
+
+        async def scenario():
+            listener.initialize_queue_state()
+            await listener.handle_queue_member(queue_status_member("a"))
+            await listener.handle_queue_member_removed(member_status_event("a"))
+            await listener.handle_queue_status_complete({})
+
+        run(scenario())
+        assert self.members(listener) == {}
+
+    def test_single_sync_in_flight(self):
+        listener = self.make_listener()
+        listener.initialize_queue_state()
+        listener.initialize_queue_state()
+        assert len(listener.sent_actions) == 1
+
+    def test_aborted_sync_keeps_state_and_applies_deferred(self):
+        listener = self.make_listener()
+
+        async def scenario():
+            await listener.handle_queue_member_status(member_status_event("a", status="1"))
+            listener.initialize_queue_state()
+            await listener.handle_queue_member(
+                queue_status_member("b", interface="PJSIP/2266")
+            )
+            await listener.handle_queue_member_status(member_status_event("a", status="2"))
+            await listener.abort_queue_sync()
+            assert listener._queue_sync is None
+            listener.initialize_queue_state()
+
+        run(scenario())
+        assert list(self.members(listener)) == ["PJSIP/2265"]
+        assert self.members(listener)["PJSIP/2265"]["status"] == "2"
+        assert len(listener.sent_actions) == 2
+
+    def test_sync_persists_pause_changes(self):
+        listener = self.make_listener()
+
+        async def scenario():
+            listener.initialize_queue_state()
+            await listener.handle_queue_member(queue_status_member("a", paused="1"))
+            await listener.handle_queue_status_complete({})
+
+        run(scenario())
+        assert listener.redis_client.store["asterisk:member_paused:PJSIP/2265"] == "1"

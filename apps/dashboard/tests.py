@@ -1,4 +1,9 @@
 import json
+import re
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
 from unittest.mock import patch, MagicMock
 
 import redis
@@ -390,3 +395,33 @@ class TestUlineMonitorAccess(DashboardAPITestBase):
         with patch("apps.dashboard.views._get_redis", return_value=mock_r):
             resp = self.client.get("/dashboard/ulines/")
         self.assertEqual(resp.status_code, 200)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is required")
+class TestEpType(TestCase):
+    TEMPLATE = Path(__file__).parent / "templates/dashboard/new_dashboard.html"
+
+    def _ep_types(self, users, peers, names):
+        source = self.TEMPLATE.read_text()
+        func = re.search(r"^function epType\(ep\) \{.*?^\}", source, re.S | re.M).group(0)
+        script = (
+            f"const ST = {{knownUsers: new Set({json.dumps(users)}), "
+            f"knownPeers: new Set({json.dumps(peers)})}};\n{func}\n"
+            f"console.log(JSON.stringify({json.dumps(names)}.map(epType)));"
+        )
+        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+        return json.loads(out.stdout)
+
+    def test_classifies_strictly_by_db_membership(self):
+        result = self._ep_types(
+            users=["101", "alice"],
+            peers=["lifecell", "202"],
+            names=["101", "alice", "lifecell", "202", "oper_inna", "999", "sup_dana"],
+        )
+        self.assertEqual(
+            result,
+            ["internal", "internal", "external", "external", None, None, None],
+        )
+
+    def test_unknown_when_lists_not_loaded(self):
+        self.assertEqual(self._ep_types([], [], ["101", "trunk"]), [None, None])

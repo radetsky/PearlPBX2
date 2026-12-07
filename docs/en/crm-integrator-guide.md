@@ -2,7 +2,7 @@
 
 # Integrating a CRM system with PearlPBX2: a technical guide
 
-**Version:** 2.7.3
+**Version:** 2.8.0
 
 ---
 

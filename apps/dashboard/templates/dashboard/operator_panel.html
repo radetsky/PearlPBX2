@@ -765,6 +765,19 @@
             case 'queue_member_status':
                 handleQueueMemberStatus(data);
                 break;
+            case 'queue_member_removed':
+                if (queues[data.queue]) delete queues[data.queue].members[data.interface];
+                renderQueues();
+                updateStats();
+                break;
+            case 'queue_members_sync':
+                if (!queues[data.queue]) {
+                    queues[data.queue] = { members: {}, calls: {}, stats: { waiting: 0 } };
+                }
+                queues[data.queue].members = data.members || {};
+                renderQueues();
+                updateStats();
+                break;
             case 'queue_caller_join':
                 handleQueueCallerJoin(data);
                 break;
@@ -843,8 +856,9 @@
             queues[data.queue] = { members: {}, calls: {}, stats: { waiting: 0 } };
         }
 
-        queues[data.queue].members[data.name] = {
+        queues[data.queue].members[data.interface] = {
             name: data.name,
+            interface: data.interface,
             status: data.status,
             paused: data.paused,
             calls_taken: data.calls_taken,

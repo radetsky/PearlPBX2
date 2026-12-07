@@ -2,7 +2,7 @@
 
 # Guía del administrador de PearlPBX2
 
-**Versión:** 2.7.3
+**Versión:** 2.8.0
 
 ---
 
@@ -571,7 +571,7 @@ Cada registro define a qué contexto se enruta una llamada según el prefijo del
 
 1. En el formulario de la cola, busca la sección **Add Members**.
 2. Selecciona usuarios SIP de la lista `Add SIP Users`.
-3. Al guardar, se crea un registro `QueueMember` con interfaz `PJSIP/{username}` para cada usuario seleccionado.
+3. Al guardar, se crea un registro `QueueMember` con interfaz `PJSIP/{username}` y el **Name** del usuario SIP como nombre de miembro para cada usuario seleccionado.
 4. Los miembros de cola ya existentes no se modifican.
 5. Eliminar un usuario SIP también elimina automáticamente su(s) registro(s) `QueueMember`, así una extensión eliminada nunca queda como miembro fantasma en una cola. Ejecuta `python manage.py cleanup_orphan_queue_members` para eliminar filas huérfanas que hayan quedado antes de que existiera esta limpieza automática.
 
@@ -584,7 +584,7 @@ Campos de un miembro de cola:
 
 | Campo | Descripción |
 |------|------|
-| **Member Name** | Nombre del agente (se muestra en el dashboard) |
+| **Member Name** | Nombre del agente (se muestra en el dashboard). Para una interfaz `PJSIP/{username}` sigue el **Name** del usuario SIP: para renombrar a un operador, renombra el usuario SIP y pulsa **Apply Changes** |
 | **Interface** | Interfaz del agente (p. ej. `PJSIP/101`) |
 | **State Interface** | Interfaz usada para rastrear el estado |
 | **Queue** | Cola |
@@ -1108,4 +1108,4 @@ journalctl -u pearlpbx2-fastagi.service -f
 
 ---
 
-*Documento creado para PearlPBX2 v2.7.3. La interfaz del sistema y las rutas pueden variar según la configuración.*
+*Documento creado para PearlPBX2 v2.8.0. La interfaz del sistema y las rutas pueden variar según la configuración.*

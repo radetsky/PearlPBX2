@@ -1103,6 +1103,23 @@ class TestMakeQueuesConf(TestCase):
             ann.delete()
             moh.delete()
 
+    def test_member_name_comma_does_not_shift_fields(self):
+        moh = MusicOnHold.objects.create(name="test-queue-moh3", mode="files")
+        ann = QueueAnnouncements.objects.create(name="test-queue-ann3")
+        queue = Queue.objects.create(name="test-support3", music_class=moh, queue_announcement=ann)
+        QueueMember.objects.create(
+            queue=queue, interface="PJSIP/101", member_name="Doe, John", state_interface="PJSIP/101"
+        )
+        QueueMember.objects.create(queue=queue, interface="PJSIP/102", member_name=None)
+        try:
+            result = make_queues_conf()
+            self.assertIn("member => PJSIP/101,0,Doe  John,PJSIP/101,no,0", result)
+            self.assertIn("member => PJSIP/102,0,,,no,0", result)
+        finally:
+            queue.delete()
+            ann.delete()
+            moh.delete()
+
     def test_force_longest_waiting_caller_emitted(self):
         gs = CallQueueGlobalSettings.objects.create(
             persistent_members=True,
@@ -2258,3 +2275,73 @@ class TestDialplanContextGuard(TestCase):
 
         admin_instance = DialplanContextAdmin(DialplanContext, AdminSite())
         self.assertFalse(admin_instance.has_delete_permission(None, obj=ctx))
+
+
+class TestQueueMemberNameSync(TestCase):
+    def setUp(self):
+        self.transport = SIPTransport.objects.create(
+            name="test-qmsync-transport", protocol="udp", bind="0.0.0.0:5099"
+        )
+        self.user = SIPUser.objects.create(
+            name="Edvina",
+            username="test2265",
+            extension="92265",
+            secret="password123",
+            transport=self.transport,
+        )
+        self.moh = MusicOnHold.objects.create(name="test-qmsync-moh", mode="files")
+        self.ann = QueueAnnouncements.objects.create(name="test-qmsync-ann")
+        queue_kwargs = {"music_class": self.moh, "queue_announcement": self.ann}
+        self.support = Queue.objects.create(name="test-qmsync-support", **queue_kwargs)
+        self.sales = Queue.objects.create(name="test-qmsync-sales", **queue_kwargs)
+
+    def tearDown(self):
+        QueueMember.objects.filter(queue__name__startswith="test-qmsync-").delete()
+        Queue.objects.filter(name__startswith="test-qmsync-").delete()
+        self.moh.delete()
+        self.ann.delete()
+        SIPUser.objects.filter(username__startswith="test22").delete()
+        self.transport.delete()
+
+    def _member(self, queue, interface, member_name):
+        return QueueMember.objects.create(
+            queue=queue, interface=interface, member_name=member_name
+        )
+
+    def test_rename_updates_all_queue_memberships(self):
+        m1 = self._member(self.support, "PJSIP/test2265", "sup_edvina")
+        m2 = self._member(self.sales, "PJSIP/test2265", "sales_edvina")
+
+        self.user.name = "Varavska"
+        self.user.save()
+
+        m1.refresh_from_db()
+        m2.refresh_from_db()
+        self.assertEqual(m1.member_name, "Varavska")
+        self.assertEqual(m2.member_name, "Varavska")
+
+    def test_other_interfaces_untouched(self):
+        local = self._member(self.support, "Local/test2265@agents", "local_agent")
+        other = self._member(self.support, "PJSIP/test22650", "other_user")
+
+        self.user.name = "Varavska"
+        self.user.save()
+
+        local.refresh_from_db()
+        other.refresh_from_db()
+        self.assertEqual(local.member_name, "local_agent")
+        self.assertEqual(other.member_name, "other_user")
+
+    def test_admin_add_sip_users_uses_user_name(self):
+        from unittest.mock import MagicMock
+
+        from core.admin import QueueAdmin
+        from django.contrib.admin.sites import AdminSite
+
+        form = MagicMock()
+        form.instance = self.support
+        form.cleaned_data = {"add_sip_users": [self.user]}
+        QueueAdmin(Queue, AdminSite()).save_related(None, form, [], True)
+
+        member = QueueMember.objects.get(queue=self.support, interface="PJSIP/test2265")
+        self.assertEqual(member.member_name, "Edvina")

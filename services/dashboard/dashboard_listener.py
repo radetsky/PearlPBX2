@@ -63,6 +63,13 @@ REDIS_STATE_TTL = (
     7200  # seconds; health check refreshes every 30s, so 2h gives ample recovery window
 )
 MEMBER_PAUSED_KEY_PREFIX = "asterisk:member_paused:"
+QUEUE_SYNC_INTERVAL = 60  # seconds between full QueueStatus reconciliations
+QUEUE_SYNC_TIMEOUT = 30  # seconds to wait for QueueStatusComplete
+
+
+def member_interface(event):
+    """Queue member interface: "Interface" in live events, "Location" in QueueStatus."""
+    return event.get("Interface") or event.get("Location")
 
 
 class DashboardAMIListener:
@@ -76,6 +83,7 @@ class DashboardAMIListener:
         self._reconnect_lock = threading.Lock()
         self.redis_client = self.connect_redis()
         self.queue_state = {}
+        self._init_member_sync()
         self.channels_state = {}  # State of all active channels
         self.event_handlers = self.set_event_handlers()
         self.webhook_channel_vars = self.params.get("webhook_channel_vars", ["ULINE"])
@@ -118,7 +126,10 @@ class DashboardAMIListener:
             "QueueMemberStatus": self.handle_queue_member_status,
             "QueueMemberPause": self.handle_queue_member_status,
             "QueueMemberUnpause": self.handle_queue_member_status,
+            "QueueMemberAdded": self.handle_queue_member_status,
+            "QueueMemberRemoved": self.handle_queue_member_removed,
             "QueueMember": self.handle_queue_member,
+            "QueueStatusComplete": self.handle_queue_status_complete,
             "QueueCallerJoin": self.handle_queue_caller_join,
             "QueueCallerLeave": self.handle_queue_caller_leave,
             "QueueCallerAbandon": self.handle_queue_caller_abandon,
@@ -183,6 +194,7 @@ class DashboardAMIListener:
         self.logger.info("Clearing stale state after AMI reconnect...")
         self.channels_state.clear()
         self.queue_state.clear()
+        self._queue_sync = None
         await self.update_channels_state()
         await self.publish_event("system_reset", {})
         await self.restore_pause_states()
@@ -821,27 +833,25 @@ class DashboardAMIListener:
                 f"Restored pause state for {len(paused_interfaces)} members"
             )
 
-    async def _upsert_queue_member(self, queue_name, member_name, event):
-        self._ensure_queue_state(queue_name)
-        status = event.get("Status")
-        paused = event.get("Paused", "0") == "1"
-        calls_taken = int(event.get("CallsTaken", "0"))
-        last_update = datetime.now().isoformat()
+    def _init_member_sync(self):
+        # Guards queue members (memory + Redis snapshot) across awaits.
+        self._members_lock = asyncio.Lock()
+        # None, or the in-flight QueueStatus reconciliation:
+        # {"members": {queue: {interface: member}}, "deferred": [(apply, event)], "started": t}
+        self._queue_sync = None
+        self._last_queue_sync = 0.0
 
-        old_member = self.queue_state[queue_name]["members"].get(member_name, {})
-        location = event.get("Location") or event.get("StateInterface")
-        if location and old_member.get("paused") != paused:
-            await self.persist_member_pause(location, paused)
-
-        existing = self.queue_state[queue_name]["members"].get(member_name, {})
-        member = {
-            "name": member_name,
-            "status": status,
-            "paused": paused,
-            "calls_taken": calls_taken,
-            "last_update": last_update,
+    @staticmethod
+    def _build_member(interface, name, event, existing):
+        return {
+            "name": name,
+            "interface": interface,
+            "status": event.get("Status"),
+            "paused": event.get("Paused", "0") == "1",
+            "calls_taken": int(event.get("CallsTaken", "0")),
+            "last_update": datetime.now().isoformat(),
             "logintime": event.get("LoginTime"),
-            "location": event.get("Location") or event.get("Interface") or existing.get("location"),
+            "location": interface,
             "state_interface": event.get("StateInterface") or existing.get("state_interface"),
             "membership": event.get("Membership"),
             "penalty": event.get("Penalty"),
@@ -851,24 +861,103 @@ class DashboardAMIListener:
             "paused_reason": event.get("PausedReason"),
             "wrapup_time": event.get("Wrapuptime"),
         }
-        self.queue_state[queue_name]["members"][member_name] = member
+
+    async def _member_event(self, apply, event):
+        """Apply a live member event, or defer it while a reconciliation is in flight."""
+        if self._queue_sync is not None:
+            self._queue_sync["deferred"].append((apply, event))
+            return
+        async with self._members_lock:
+            await apply(event)
+
+    async def _upsert_queue_member(self, event):
+        queue_name = event.get("Queue")
+        interface = member_interface(event)
+        if not interface:
+            self.logger.warning(f"Queue {queue_name}: member event without interface skipped")
+            return
+        name = event.get("MemberName") or event.get("Name")
+        self._ensure_queue_state(queue_name)
+        members = self.queue_state[queue_name]["members"]
+        existing = members.get(interface, {})
+        member = self._build_member(interface, name, event, existing)
+        if existing.get("paused") != member["paused"]:
+            await self.persist_member_pause(interface, member["paused"])
+        members[interface] = member
 
         await self.update_queue_state(queue_name)
         await self.publish_event("queue_member_status", {"queue": queue_name, **member})
-
         self.logger.info(
-            f"Queue {queue_name}: Member {member_name} status={status}, paused={paused}"
+            f"Queue {queue_name}: Member {name} ({interface}) "
+            f"status={member['status']}, paused={member['paused']}"
         )
+
+    async def _remove_queue_member(self, event):
+        queue_name = event.get("Queue")
+        interface = member_interface(event)
+        member = self.queue_state.get(queue_name, {}).get("members", {}).pop(interface, None)
+        if member is None:
+            return
+        await self.update_queue_state(queue_name)
+        await self.publish_event(
+            "queue_member_removed",
+            {"queue": queue_name, "interface": interface, "name": member["name"]},
+        )
+        self.logger.info(f"Queue {queue_name}: Member {member['name']} ({interface}) removed")
 
     async def handle_queue_member_status(self, event):
-        """Handle queue member status update (live event)."""
-        await self._upsert_queue_member(
-            event.get("Queue"), event.get("MemberName"), event
-        )
+        """Handle QueueMemberStatus/Pause/Unpause/Added (live events)."""
+        await self._member_event(self._upsert_queue_member, event)
+
+    async def handle_queue_member_removed(self, event):
+        await self._member_event(self._remove_queue_member, event)
 
     async def handle_queue_member(self, event):
-        """Handle queue member event (bulk QueueStatus response)."""
-        await self._upsert_queue_member(event.get("Queue"), event.get("Name"), event)
+        """Collect a QueueMember from a QueueStatus response into the reconciliation buffer."""
+        if self._queue_sync is None:
+            async with self._members_lock:
+                await self._upsert_queue_member(event)
+            return
+        interface = member_interface(event)
+        if not interface:
+            return
+        queue_members = self._queue_sync["members"].setdefault(event.get("Queue"), {})
+        queue_members[interface] = self._build_member(interface, event.get("Name"), event, {})
+
+    async def handle_queue_status_complete(self, event):
+        """Replace every queue's members with the QueueStatus snapshot, then replay deferred events."""
+        async with self._members_lock:
+            sync, self._queue_sync = self._queue_sync, None
+            if sync is None:
+                return
+            queue_names = set(self.queue_state) | set(sync["members"])
+            for queue_name in queue_names:
+                self._ensure_queue_state(queue_name)
+                old = self.queue_state[queue_name]["members"]
+                new = sync["members"].get(queue_name, {})
+                for interface, member in new.items():
+                    if old.get(interface, {}).get("paused") != member["paused"]:
+                        await self.persist_member_pause(interface, member["paused"])
+                self.queue_state[queue_name]["members"] = new
+            for apply, deferred_event in sync["deferred"]:
+                await apply(deferred_event)
+            for queue_name in queue_names:
+                await self.update_queue_state(queue_name)
+                await self.publish_event(
+                    "queue_members_sync",
+                    {"queue": queue_name, "members": self.queue_state[queue_name]["members"]},
+                )
+        self.logger.debug(f"Queue members reconciled for {len(queue_names)} queues")
+
+    async def abort_queue_sync(self):
+        """Drop an unfinished reconciliation; deferred live events are applied as-is."""
+        async with self._members_lock:
+            sync, self._queue_sync = self._queue_sync, None
+            if sync is None:
+                return
+            self.logger.warning("QueueStatus reconciliation timed out, discarded")
+            for apply, deferred_event in sync["deferred"]:
+                await apply(deferred_event)
 
     async def handle_queue_caller_join(self, event):
         """Handle caller joining a queue."""
@@ -1143,9 +1232,18 @@ class DashboardAMIListener:
     # ============ INITIALIZATION ============
 
     def initialize_queue_state(self):
-        action = SimpleAction("QueueStatus")
-        self.ami.send_action(action)
-        self.logger.info("Loaded initial queue state from Asterisk")
+        """Request a QueueStatus snapshot; members are replaced on QueueStatusComplete."""
+        if self._queue_sync is not None:
+            return
+        now = time.monotonic()
+        self._queue_sync = {"members": {}, "deferred": [], "started": now}
+        self._last_queue_sync = now
+        try:
+            self.ami.send_action(SimpleAction("QueueStatus"))
+        except Exception:
+            self._queue_sync = None
+            raise
+        self.logger.debug("QueueStatus requested")
 
     def initialize_channels_state(self):
         action = SimpleAction("CoreShowChannels")
@@ -1188,6 +1286,16 @@ class DashboardAMIListener:
             except Exception:
                 self.logger.warning("AMI Ping failed, triggering reconnect")
                 self._start_reconnect()
+                continue
+
+            try:
+                now = time.monotonic()
+                if self._queue_sync and now - self._queue_sync["started"] > QUEUE_SYNC_TIMEOUT:
+                    await self.abort_queue_sync()
+                if now - self._last_queue_sync >= QUEUE_SYNC_INTERVAL:
+                    self.initialize_queue_state()
+            except Exception as e:
+                self.logger.error(f"Queue reconciliation failed: {e}")
 
     async def shutdown(self):
         """Graceful shutdown"""
