@@ -1,12 +1,13 @@
 .PHONY: help test test-coverage test-quick test-app test-build test-down api-docs \
 	integration-build integration-test integration-down \
-	docker-up docker-dev docker-stop docker-clean
+	docker-build docker-up docker-dev docker-stop docker-clean
 
 .DEFAULT_GOAL := help
 
 help:
 	@echo "PearlPBX2 — available targets:"
 	@echo ""
+	@echo "  docker-build   Build the stack images (production-like, no dev override)"
 	@echo "  docker-up      Start the full stack in the background, production-like (no dev override)"
 	@echo "  docker-dev     Start the full stack in the foreground with hot reload (dev override)"
 	@echo "  docker-stop    Stop running containers (keeps volumes/data)"
@@ -22,6 +23,9 @@ help:
 	@echo "  integration-down  Tear down the integration stack"
 	@echo ""
 	@echo "  api-docs       Generate OpenAPI schema and HTML API reference"
+
+docker-build:
+	docker compose -f docker-compose.yml build
 
 docker-up:
 	docker compose -f docker-compose.yml up -d

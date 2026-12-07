@@ -1745,15 +1745,14 @@ function chanStateOf(s) {
 
 /**
  * Determine whether an endpoint is internal (SIPUser) or external (SIPPeer).
- * Checks ST.knownUsers / ST.knownPeers populated from the DB; falls back to a
- * numeric-name heuristic when the lists are not yet loaded.
- * @returns {'internal'|'external'}
+ * Strictly by DB membership (ST.knownUsers / ST.knownPeers); anything else is null
+ * and is not shown.
+ * @returns {'internal'|'external'|null}
  */
 function epType(ep) {
   if (ST.knownUsers.has(ep)) return 'internal';
   if (ST.knownPeers.has(ep)) return 'external';
-  // fallback when DB lists not yet loaded: numeric → internal, else external
-  return isNum(ep) ? 'internal' : 'external';
+  return null;
 }
 
 /**
@@ -2110,7 +2109,8 @@ function memberClass(status, paused, fallback = '') {
 function renderPJSIP() {
   const external = [], internal = [];
   for (const [ep, d] of Object.entries(ST.endpoints)) {
-    (d.type === 'internal' ? internal : external).push([ep, d]);
+    const type = epType(ep);
+    if (type) (type === 'internal' ? internal : external).push([ep, d]);
   }
   external.sort(([a],[b]) => a.localeCompare(b));
   internal.sort(([a],[b]) => {
