@@ -1492,8 +1492,8 @@ async function loadInitial({ skipEndpoints = false } = {}) {
       ST.queues = await qR.json();
       for (const [, q] of Object.entries(ST.queues)) {
         if (!q.members) continue;
-        for (const [mname, m] of Object.entries(q.members)) {
-          registerMemberEndpoint(mname, m.status, m.paused);
+        for (const [iface, m] of Object.entries(q.members)) {
+          registerMemberEndpoint(iface, m.status, m.paused);
         }
       }
     }
@@ -1573,11 +1573,27 @@ function dispatch(msg) {
 
     case 'queue_member_status':
       ensureQ(d.queue);
-      ST.queues[d.queue].members[d.name] = {
-        name: d.name, status: d.status, paused: d.paused,
+      ST.queues[d.queue].members[d.interface] = {
+        name: d.name, interface: d.interface, status: d.status, paused: d.paused,
         calls_taken: d.calls_taken, location: d.location, in_call: d.in_call,
       };
-      registerMemberEndpoint(d.name, d.status, d.paused);
+      registerMemberEndpoint(d.interface, d.status, d.paused);
+      renderQueuesTab(); renderOvQueues(); renderStats(); renderPJSIP();
+      if (activeModal) renderModal();
+      break;
+
+    case 'queue_member_removed':
+      if (ST.queues[d.queue]) delete ST.queues[d.queue].members[d.interface];
+      renderQueuesTab(); renderOvQueues(); renderStats();
+      if (activeModal) renderModal();
+      break;
+
+    case 'queue_members_sync':
+      ensureQ(d.queue);
+      ST.queues[d.queue].members = d.members || {};
+      for (const [iface, m] of Object.entries(ST.queues[d.queue].members)) {
+        registerMemberEndpoint(iface, m.status, m.paused);
+      }
       renderQueuesTab(); renderOvQueues(); renderStats(); renderPJSIP();
       if (activeModal) renderModal();
       break;
@@ -1754,7 +1770,7 @@ function updateEpFromChan(ch, s) {
 
 /**
  * Update (or create) an ST.endpoints entry based on a queue member status event.
- * @param {string}  name    Queue member name / location (e.g. "PJSIP/101")
+ * @param {string}  name    Queue member interface (e.g. "PJSIP/101")
  * @param {number}  status  Asterisk member status code
  * @param {boolean} paused
  */

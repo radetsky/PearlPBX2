@@ -571,7 +571,7 @@ Each record defines which context a call is routed to based on the number prefix
 
 1. In the queue form, find the **Add Members** section.
 2. Select SIP users from the `Add SIP Users` list.
-3. On save, a `QueueMember` record with interface `PJSIP/{username}` is created for each selected user.
+3. On save, a `QueueMember` record with interface `PJSIP/{username}` and the SIP user's **Name** as member name is created for each selected user.
 4. Existing queue members are left unchanged.
 5. Deleting a SIP user automatically removes its `QueueMember` record(s) too, so a deleted extension never lingers in a queue as a dead member. Run `python manage.py cleanup_orphan_queue_members` to remove any orphaned rows left over from before this cleanup existed.
 
@@ -584,7 +584,7 @@ Queue member fields:
 
 | Field | Description |
 |------|------|
-| **Member Name** | Agent's name (shown in the dashboard) |
+| **Member Name** | Agent's name (shown in the dashboard). For a `PJSIP/{username}` interface it follows the SIP user's **Name**: to rename an operator, rename the SIP user and click **Apply Changes** |
 | **Interface** | Agent's interface (e.g. `PJSIP/101`) |
 | **State Interface** | Interface used to track state |
 | **Queue** | Queue |

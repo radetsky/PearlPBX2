@@ -497,6 +497,13 @@ class SIPUser(AuditFields):
     def standard_pjsip_user(self):
         return f"PJSIP/{self.username}"
 
+    def save(self, *args, **kwargs):
+        """Save and propagate the name to queue memberships of this user's interface."""
+        super().save(*args, **kwargs)
+        QueueMember.objects.filter(interface=self.standard_pjsip_user).exclude(
+            member_name=self.name
+        ).update(member_name=self.name)
+
     def __str__(self):
         return f"{self.username} ({self.name})"
 
@@ -1410,7 +1417,14 @@ class QueueMember(AuditFields):
     interface = models.CharField(max_length=64, verbose_name=_("Interface"))
     penalty = models.PositiveIntegerField(default=0, verbose_name=_("Penalty"))
     member_name = models.CharField(
-        max_length=64, null=True, blank=True, verbose_name=_("Member Name")
+        max_length=64,
+        null=True,
+        blank=True,
+        verbose_name=_("Member Name"),
+        help_text=_(
+            "For PJSIP/<username> interfaces of SIP users this is overwritten "
+            "with the SIP user's name; rename the SIP user instead."
+        ),
     )
     state_interface = models.CharField(
         max_length=64, null=True, blank=True, verbose_name=_("State Interface")
