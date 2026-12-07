@@ -2,7 +2,7 @@
 
 # Guía del usuario de PearlPBX2
 
-**Versión:** 2.7.3
+**Versión:** 2.8.0
 
 ---
 
@@ -399,4 +399,4 @@ Sí — para los reportes **CDR**, **Queue Log** y **Callback** (sección 6), ha
 
 ---
 
-*Documento creado para PearlPBX2 v2.7.3. La interfaz del sistema puede variar según la versión.*
+*Documento creado para PearlPBX2 v2.8.0. La interfaz del sistema puede variar según la versión.*

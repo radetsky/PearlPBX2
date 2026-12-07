@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [2.8.0] - 2026-12-07
 
 ### Added
 
@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **Dashboard PJSIP tab showed non-peer names as External Channels** — `epType()` fell back to "numeric → internal, otherwise external" for any name missing from the DB, so queue-member names (e.g. `oper_*`, `sup_*`) appeared under External Channels. Endpoints are now classified strictly by DB membership: `SIPPeer` → External Channels, `SIPUser` → Internal Users; anything else is not shown.
 - **Ghost queue members in the Dashboard** — the dashboard listener keyed queue members by member name and never removed them, so renaming a member during a call left the old entry stuck as "in call" (and counted by FastAGI's ready-member check) until the service restarted. Members are now keyed by interface, `QueueMemberAdded`/`QueueMemberRemoved` are handled, and the member table is reconciled with `QueueStatus` every 60 s (snapshot buffered until `QueueStatusComplete`, live events during the snapshot replayed after it). Open Dashboard tabs must be reloaded after the update.
 - **FastAGI crash loop on fresh installs** — `create_engine()` used a bare `postgresql://` URL, which newer unpinned SQLAlchemy resolves to the `psycopg` (v3) driver while only `psycopg2-binary` is installed (`ModuleNotFoundError: No module named 'psycopg'`). The URL now names the driver explicitly (`postgresql+psycopg2://`).
 - **`push-wakeup` registration polling** — it called `PJSIP_AOR()`, which is not registered in the Asterisk build, so every poll errored and the call proceeded after the full timeout. It now polls `PJSIP_DIAL_CONTACTS(<user>)`.
